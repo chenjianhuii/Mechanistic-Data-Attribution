@@ -93,6 +93,8 @@ probe:
   num_samples: 32
   induction_match: "current"
   match_choice: "last"
+  seq_len: 2048
+  cycle_len: 16
 
 # Output Settings
 output:

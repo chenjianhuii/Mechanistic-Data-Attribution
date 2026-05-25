@@ -328,17 +328,14 @@ def _all_reduce_accumulators_and_count(
 
 
 def _remove_hooks(inner, hooks: list) -> None:
-    """
-    与参考文件保持一致的 hook 清理逻辑：
-    先尝试 reset_hooks(hooks)，失败则 fallback 到 remove_all_hook_fns()。
-    """
     try:
-        inner.reset_hooks(hooks)
+        inner.reset_hooks()
     except Exception:
         try:
             inner.remove_all_hook_fns()
         except Exception:
             pass
+
 
 
 @register_probe("copy_target_synthetic")

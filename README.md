@@ -22,6 +22,8 @@
 
 <br/>
 
+**Update:** The public implementation now preserves full-path attention gradients, consistent with the [original ICML submission supplementary code](https://openreview.net/forum?id=PQaxfoEcRc). This correction does not affect the paper's reported experiments or conclusions.
+
 ## 📖 Table of Contents
 
   - [🔥 Research Motivation](#-research-motivation)
@@ -93,8 +95,6 @@ probe:
   num_samples: 32
   induction_match: "current"
   match_choice: "last"
-  seq_len: 2048
-  cycle_len: 16
 
 # Output Settings
 output:

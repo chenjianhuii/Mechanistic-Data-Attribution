@@ -148,6 +148,11 @@ class PrevAttnProbe(ProbeBase):
                     gv = grads[2][head].float()
                     go = grads[3][head].float()
 
+                    # A[t,t-1] depends on Q/K. V/O gradients can be unused
+                    # and are represented by zeros, as above.
+                    v_acc_qk.add_(torch.cat([gq, gk], dim=-1))
+                    v_acc_v.add_(gv)
+                    v_acc_o.add_(go)
 
             finally:
                 try:

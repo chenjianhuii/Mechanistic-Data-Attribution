@@ -22,6 +22,8 @@
 
 <br/>
 
+**Update:** The public implementation now preserves full-path attention gradients, consistent with the [original ICML submission supplementary code](https://openreview.net/forum?id=PQaxfoEcRc). This correction does not affect the paper's reported experiments or conclusions.
+
 ## 📖 Table of Contents
 
   - [🔥 Research Motivation](#-research-motivation)

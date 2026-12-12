@@ -24,9 +24,10 @@ ekfac:
 probe:
   type: "copy_target_synthetic"
   num_samples: 200
+  seq_len: 2048
   induction_match: "current"
   match_choice: "last"
-  seq_len: 64
+  cycle_len: 16
   seed: 1234
 
 dtype: "bfloat16"

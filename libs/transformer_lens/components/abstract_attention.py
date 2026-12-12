@@ -341,27 +341,34 @@ class AbstractAttention(ABC, nn.Module):
 
             z_flat = z.reshape(z.shape[0], z.shape[1], self.cfg.d_head * self.cfg.n_heads)
             
-            # 如果指定了要追踪梯度的 head，使用 hook_result 来保持该 head 在计算图中
-            if hasattr(self.cfg, 'track_head_grad_idx') and self.cfg.track_head_grad_idx is not None:
+            # Full-path gradients: track_head_grad_idx chooses which head to expose
+            # via hook_result; it must NOT restrict differentiation through other heads.
+            # The compact hook_result shape is [batch, pos, d_model].
+            if getattr(self.cfg, "track_head_grad_idx", None) is not None:
                 head_idx = self.cfg.track_head_grad_idx
-                # 先用 detached 的 z_flat 计算完整输出
-                z_flat_detached = z_flat.detach()
-                out_base = F.linear(z_flat_detached, w, self.b_O)
-                
-                # 单独计算目标 head 的贡献（保持梯度）
-                z_head = z[:, :, head_idx, :]  # [batch, pos, d_head]
-                w_head = self.W_O[head_idx]  # [d_head, d_model]
-                head_contribution = torch.matmul(z_head, w_head)  # [batch, pos, d_model]
-                
-                # 通过 hook_result 传递（这样可以访问该 head 的输出）
-                head_contribution = self.hook_result(head_contribution)
-                
-                # 减去 detached 版本的该 head 贡献，加上有梯度的版本
-                z_head_detached = z_flat_detached[:, :, head_idx * self.cfg.d_head:(head_idx + 1) * self.cfg.d_head]
-                w_head_slice = w[:, head_idx * self.cfg.d_head:(head_idx + 1) * self.cfg.d_head]
-                head_contribution_detached = torch.matmul(z_head_detached, w_head_slice.t())
-                
-                out = out_base - head_contribution_detached + head_contribution
+                if not 0 <= head_idx < z.shape[2]:
+                    raise ValueError(
+                        f"track_head_grad_idx={head_idx} out of range for {z.shape[2]} heads"
+                    )
+
+                # Keep z_flat attached to the computation graph. In particular,
+                # downstream attention heads (including heads with a different
+                # index from the target) must propagate derivatives to upstream
+                # target-head parameters, even when their own weights are frozen.
+                out_full = F.linear(z_flat, w, self.b_O)
+
+                z_head = z[:, :, head_idx, :]
+                w_head = self.W_O[head_idx]
+
+                # Separate autograd nodes are essential here. If the exact same
+                # tensor is subtracted and hooked, autograd.grad(loss, cached_R)
+                # would be zero and the QKVO EK-FAC output factors would break.
+                unhooked_head = torch.matmul(z_head, w_head)
+                hooked_head = self.hook_result(torch.matmul(z_head, w_head))
+
+                # Identity hook: same output AND full Jacobian as out_full.
+                # An ablation/patching hook affects only the selected head.
+                out = out_full + (hooked_head - unhooked_head)
             else:
                 out = F.linear(z_flat, w, self.b_O)
         else:

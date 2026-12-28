@@ -7,6 +7,7 @@ if local_rank is not None:
     os.environ["CUDA_VISIBLE_DEVICES"] = str(local_rank)
 import datetime
 import hashlib
+import json
 import argparse
 import yaml
 import numpy as np
@@ -26,20 +27,32 @@ from utils.gather import gather_heap_as_tensors
 from data.loader import build_dataloaders
 
 
-def _ekfac_cache_path(output_dir: str, cfg: dict) -> str:
-    """根据 target 和 ekfac 参数生成唯一的缓存文件名。"""
-    target_cfg = cfg.get("target", {})
-    ekfac_cfg  = cfg.get("ekfac", {})
-    key_str = (
-        f"layer={target_cfg.get('layer')}"
-        f"_head={target_cfg.get('head')}"
-        f"_mode={target_cfg.get('mode')}"
-        f"_damping={ekfac_cfg.get('damping', 1e-5)}"
-        f"_alpha={ekfac_cfg.get('damping_alpha', 0.1)}"
-    )
-    key_hash = hashlib.md5(key_str.encode()).hexdigest()[:8]
-    filename  = f"ekfac_cache_{key_hash}.pt"
-    return os.path.join(output_dir, filename)
+def _ekfac_cache_path(output_dir: str, cfg: dict, world_size: int = 1) -> str:
+    """Cache key for full-path EK-FAC factors.
+
+    Crucially, the full-path schema is different from the pre-fix selective
+    backward schema: old cached A/S/Lambda factors must never be reused.
+    Include checkpoint, dataset, and run settings to avoid unrelated reuse.
+    If checkpoint/data contents change at the same paths, clear the cache.
+    """
+    data_cfg = cfg.get("data", {})
+    cache_key = {
+        "gradient_schema": "full_path_attention_v2",
+        "model": cfg.get("model", {}),
+        "data": {
+            "npy_path": data_cfg.get("npy_path"),
+            "num_train_samples": data_cfg.get("num_train_samples"),
+            "seq_length": data_cfg.get("seq_length"),
+            "batch_size_ekfac": data_cfg.get("batch_size_ekfac"),
+        },
+        "world_size": world_size,
+        "target": cfg.get("target", {}),
+        "ekfac": cfg.get("ekfac", {}),
+        "dtype": cfg.get("dtype", "float32"),
+    }
+    key_str = json.dumps(cache_key, sort_keys=True, ensure_ascii=True)
+    key_hash = hashlib.sha256(key_str.encode("utf-8")).hexdigest()[:16]
+    return os.path.join(output_dir, f"ekfac_cache_fullpath_{key_hash}.pt")
 
 
 def save_ekfac(ekfac, path: str) -> None:
@@ -88,7 +101,7 @@ def run(cfg: dict, model: HookedTransformer, rank: int, world_size: int) -> None
     top_k      = cfg["output"]["top_k"]
     output_dir = cfg["output"]["dir"]
     ekfac_cfg  = cfg.get("ekfac", {})
-    cache_path = _ekfac_cache_path(output_dir, cfg)
+    cache_path = _ekfac_cache_path(output_dir, cfg, world_size=world_size)
 
     dl_ekfac, dl_influence = build_dataloaders(
         npy_path=cfg["data"]["npy_path"],
@@ -239,6 +252,9 @@ def main():
         device=device
     )
 
+    # Compact target-head result hook, now with full-path gradients through
+    # every downstream attention head. The index selects the hook, not the
+    # differentiable paths; see abstract_attention.py and README.
     model.cfg.use_attn_result = False
     model.cfg.track_head_grad_idx = cfg['target']['head']
     model.eval()

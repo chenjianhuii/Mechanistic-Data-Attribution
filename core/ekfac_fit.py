@@ -101,6 +101,18 @@ def stage1A_accumulate_AS(
     return elapsed
 
 
+@torch.no_grad()
+def _accumulate_per_sequence_lambda(X, D, QA, QS, lambda_sum):
+    """Sum squared EK-FAC projected gradients, one gradient per sequence."""
+    X = X.detach().float()
+    D = D.detach().float()
+
+    # Sum over tokens only: [B, T, d_in]^T @ [B, T, d_out].
+    dW = torch.bmm(X.transpose(1, 2), D)
+    ge = QA.t() @ dW @ QS
+    lambda_sum.add_(ge.square_().sum(dim=0))
+
+
 def stage1B_fit_lambda(
     model,
     dataloader,
@@ -153,13 +165,12 @@ def stage1B_fit_lambda(
                     inputs=[cache.Q, cache.K],
                     retain_graph=False, create_graph=False, allow_unused=False
                 )
-                dQ = grads_Q[:, :, head_idx, :].reshape(-1, d_head).float().detach()
-                dK = grads_K[:, :, head_idx, :].reshape(-1, d_head).float().detach()
-                X_flat = cache.X.reshape(-1, d_model).float().detach()
-
-                dW0 = X_flat.t() @ torch.cat([dQ, dK], dim=-1)
-                ge0 = ekfac.Q_A.t() @ dW0 @ ekfac.Q_S
-                lambda_sum.add_(ge0.pow(2))
+                dQ = grads_Q[:, :, head_idx, :]
+                dK = grads_K[:, :, head_idx, :]
+                _accumulate_per_sequence_lambda(
+                    cache.X, torch.cat([dQ, dK], dim=-1),
+                    ekfac.Q_A, ekfac.Q_S, lambda_sum
+                )
                 weight_sum += float(B)
 
             else:
@@ -171,24 +182,22 @@ def stage1B_fit_lambda(
                     inputs=[cache.Q, cache.K, cache.V, cache.result],
                     retain_graph=False, create_graph=False, allow_unused=False
                 )
-                dQ = grads_Q[:, :, head_idx, :].reshape(-1, d_head).float().detach()
-                dK = grads_K[:, :, head_idx, :].reshape(-1, d_head).float().detach()
-                dV = grads_V[:, :, head_idx, :].reshape(-1, d_head).float().detach()
-                dR = grads_R.reshape(-1, d_model).float().detach()
-                X_flat = cache.X.reshape(-1, d_model).float().detach()
-                Z_flat = cache.Z[:, :, head_idx, :].reshape(-1, d_head).float().detach()
+                dQ = grads_Q[:, :, head_idx, :]
+                dK = grads_K[:, :, head_idx, :]
+                dV = grads_V[:, :, head_idx, :]
+                dR = grads_R  # Compact target-head result: [B, T, d_model].
+                Z = cache.Z[:, :, head_idx, :]
 
-                dW0 = X_flat.t() @ torch.cat([dQ, dK], dim=-1)
-                dW1 = X_flat.t() @ dV
-                dW2 = Z_flat.t() @ dR
-
-                ge0 = ekfac.Q_A[0].t() @ dW0 @ ekfac.Q_S[0]
-                ge1 = ekfac.Q_A[1].t() @ dW1 @ ekfac.Q_S[1]
-                ge2 = ekfac.Q_A[2].t() @ dW2 @ ekfac.Q_S[2]
-
-                lambda_sum[0].add_(ge0.pow(2))
-                lambda_sum[1].add_(ge1.pow(2))
-                lambda_sum[2].add_(ge2.pow(2))
+                _accumulate_per_sequence_lambda(
+                    cache.X, torch.cat([dQ, dK], dim=-1),
+                    ekfac.Q_A[0], ekfac.Q_S[0], lambda_sum[0]
+                )
+                _accumulate_per_sequence_lambda(
+                    cache.X, dV, ekfac.Q_A[1], ekfac.Q_S[1], lambda_sum[1]
+                )
+                _accumulate_per_sequence_lambda(
+                    Z, dR, ekfac.Q_A[2], ekfac.Q_S[2], lambda_sum[2]
+                )
                 weight_sum += float(B)
 
         cache.clear()

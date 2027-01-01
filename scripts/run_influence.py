@@ -38,6 +38,7 @@ def _ekfac_cache_path(output_dir: str, cfg: dict, world_size: int = 1) -> str:
     data_cfg = cfg.get("data", {})
     cache_key = {
         "gradient_schema": "full_path_attention_v2",
+        "lambda_schema": "per_sequence_squared_v1",
         "model": cfg.get("model", {}),
         "data": {
             "npy_path": data_cfg.get("npy_path"),
